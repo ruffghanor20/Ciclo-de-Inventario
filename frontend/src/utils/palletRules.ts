@@ -9,7 +9,7 @@ export function parseField(field: ScanField, raw: string): string {
     value = typeof payload?.[field] === 'string' ? payload[field].trim() : '';
   }
   if (field === 'uc') {
-    if (!/^\d{10}$/.test(value)) throw new Error('A UC deve conter exatamente 10 dígitos.');
+    if (!value || /[\r\n\t]/.test(value)) throw new Error('Informe a UC do pallet.');
     return value;
   }
   if (!/^[\p{L}\d][\p{L}\d ._/-]*$/u.test(value)) {

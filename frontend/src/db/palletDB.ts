@@ -19,9 +19,26 @@ export function initPalletCounts(database: DatabaseAdapter): void {
   database.execSync(`CREATE TABLE IF NOT EXISTS pallet_counts (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL, codigo TEXT NOT NULL,
     descricao TEXT NOT NULL, quantidade REAL NOT NULL CHECK (quantidade >= 0),
-    endereco TEXT NOT NULL, uc TEXT NOT NULL CHECK (length(uc) = 10 AND uc NOT GLOB '*[^0-9]*'),
+    endereco TEXT NOT NULL, uc TEXT NOT NULL CHECK (length(trim(uc)) > 0),
     created_at TEXT NOT NULL, UNIQUE (session_id, uc, codigo)
   )`);
+  const schema = database.getFirstSync<{ sql?: string }>(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pallet_counts'"
+  );
+  if (schema?.sql && schema.sql.includes('length(uc) = 10')) {
+    database.withTransactionSync(() => {
+      database.execSync(`CREATE TABLE pallet_counts_v2 (
+        id TEXT PRIMARY KEY, session_id TEXT NOT NULL, codigo TEXT NOT NULL,
+        descricao TEXT NOT NULL, quantidade REAL NOT NULL CHECK (quantidade >= 0),
+        endereco TEXT NOT NULL, uc TEXT NOT NULL CHECK (length(trim(uc)) > 0),
+        created_at TEXT NOT NULL, UNIQUE (session_id, uc, codigo)
+      )`);
+      database.execSync(`INSERT INTO pallet_counts_v2 (id, session_id, codigo, descricao, quantidade, endereco, uc, created_at)
+        SELECT id, session_id, codigo, descricao, quantidade, endereco, uc, created_at FROM pallet_counts`);
+      database.execSync('DROP TABLE pallet_counts');
+      database.execSync('ALTER TABLE pallet_counts_v2 RENAME TO pallet_counts');
+    });
+  }
   database.execSync('CREATE INDEX IF NOT EXISTS idx_pallet_history ON pallet_counts(session_id, created_at DESC)');
   database.execSync('CREATE INDEX IF NOT EXISTS idx_stock_codigo_prefix ON stock_items(codigo COLLATE NOCASE)');
 }

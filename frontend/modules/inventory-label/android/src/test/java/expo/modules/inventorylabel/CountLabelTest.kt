@@ -16,18 +16,65 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [28], manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CountLabelTest {
+  private val payload = """{"codigo":"000123","descricao":"Conexão Ø 25 mm ^ ~ &","quantidade":11.125,"endereco":"R.13.11.D","uc":"00000001234567890123"}"""
+
+  private fun decodeMono(width: Int, height: Int, bytes: ByteArray, blackBit: Int): String {
+    assertEquals(width * height / 8, bytes.size)
+    val pixels = IntArray(width * height) { i ->
+      val bit = (bytes[i / 8].toInt() ushr (7 - (i % 8))) and 1
+      if (bit == blackBit) 0xff000000.toInt() else -1
+    }
+    val binary = BinaryBitmap(HybridBinarizer(RGBLuminanceSource(width, height, pixels)))
+    return QRCodeReader().decode(binary).text
+  }
+
+  private fun hexToBytes(hex: String): ByteArray =
+    ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+
   @Test
   fun qrDecodesFromFinalZebraRaster() {
-    val payload = """{"codigo":"000123","descricao":"Conexão Ø 25 mm ^ ~ &","quantidade":11.125,"endereco":"R.13.11.D","uc":"0000000123"}"""
     val zpl = BluetoothPrinter.rasterZpl(CountLabel(payload, "11,125"))
     val header = "^GFA,43200,43200,60,"
     assertTrue(zpl.contains("^PW480^LL720"))
     val data = zpl.substringAfter(header).substringBefore("^FS")
     assertEquals(480 * 720 / 4, data.length)
-    val pixels = IntArray(480 * 720) { i ->
-      if (data[i / 4].digitToInt(16) and (8 shr (i % 4)) != 0) 0xff000000.toInt() else -1
-    }
-    val binary = BinaryBitmap(HybridBinarizer(RGBLuminanceSource(480, 720, pixels)))
-    assertEquals(payload, QRCodeReader().decode(binary).text)
+    assertEquals(payload, decodeMono(480, 720, hexToBytes(data), blackBit = 1))
+  }
+
+  @Test
+  fun qrDecodesFromTsplCpclEscPosAndEpl() {
+    val label = CountLabel(payload, "11,125")
+
+    // TSPL (60 mm, 0 = preto)
+    val tspl = BluetoothPrinter.encode(label, "tspl", 60)
+    val tsplHeader = "SIZE 60 mm,90 mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nBITMAP 0,0,60,720,0,".toByteArray(Charsets.US_ASCII)
+    val tsplFooter = "\r\nPRINT 1,1\r\n".toByteArray(Charsets.US_ASCII)
+    assertTrue(tspl.copyOfRange(0, tsplHeader.size).contentEquals(tsplHeader))
+    assertTrue(tspl.copyOfRange(tspl.size - tsplFooter.size, tspl.size).contentEquals(tsplFooter))
+    assertEquals(payload, decodeMono(480, 720, tspl.copyOfRange(tsplHeader.size, tspl.size - tsplFooter.size), blackBit = 0))
+
+    // CPCL (60 mm, 1 = preto)
+    val cpcl = BluetoothPrinter.encode(label, "cpcl", 60).toString(Charsets.US_ASCII)
+    assertTrue(cpcl.startsWith("! 0 200 200 720 1\r\nPW 480\r\nEG 60 720 0 0 "))
+    val cpclHex = cpcl.substringAfter("EG 60 720 0 0 ").substringBefore("\r\nFORM")
+    assertEquals(payload, decodeMono(480, 720, hexToBytes(cpclHex), blackBit = 1))
+
+    // ESC/POS (58 mm -> 384x576 e 80 mm -> 576x384, 1 = preto)
+    val esc58 = BluetoothPrinter.encode(label, "escpos", 58)
+    val escPrefixLen = 2 + 3 + 8
+    assertEquals(0x1D.toByte(), esc58[5])
+    assertEquals(0x76.toByte(), esc58[6])
+    assertEquals(payload, decodeMono(384, 576, esc58.copyOfRange(escPrefixLen, escPrefixLen + 48 * 576), blackBit = 1))
+
+    val esc80 = BluetoothPrinter.encode(label, "escpos", 80)
+    assertEquals(payload, decodeMono(576, 384, esc80.copyOfRange(escPrefixLen, escPrefixLen + 72 * 384), blackBit = 1))
+
+    // EPL / PPLB (100 mm -> 800x480, 0 = preto)
+    val epl = BluetoothPrinter.encode(label, "epl", 100)
+    val eplHeader = "\nN\nq800\nQ480,24\nGW0,0,100,480,".toByteArray(Charsets.US_ASCII)
+    val eplFooter = "\nP1\n".toByteArray(Charsets.US_ASCII)
+    assertTrue(epl.copyOfRange(0, eplHeader.size).contentEquals(eplHeader))
+    assertTrue(epl.copyOfRange(epl.size - eplFooter.size, epl.size).contentEquals(eplFooter))
+    assertEquals(payload, decodeMono(800, 480, epl.copyOfRange(eplHeader.size, epl.size - eplFooter.size), blackBit = 0))
   }
 }

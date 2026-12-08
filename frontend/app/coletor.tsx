@@ -135,8 +135,8 @@ export default function Coletor() {
         <TextInput ref={isAddress ? addressInput : ucInput} testID={'field-' + name}
           style={[s.input, s.grow]} value={isAddress ? address : uc} onChangeText={isAddress ? setAddress : setUC}
           accessibilityLabel={isAddress ? 'Endereço da posição' : 'UC do pallet'} autoCapitalize={isAddress ? 'characters' : 'none'}
-          autoCorrect={false} keyboardType={isAddress ? 'default' : 'number-pad'}
-          placeholder={isAddress ? 'R.13.11.D' : '10 dígitos'} placeholderTextColor={muted}
+          autoCorrect={false} keyboardType="default"
+          placeholder={isAddress ? 'R.13.11.D' : 'Código da UC'} placeholderTextColor={muted}
           returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => (isAddress ? ucInput : materialInput).current?.focus()} />
         <Pressable accessibilityRole="button" accessibilityLabel={isAddress ? 'Escanear endereço' : 'Escanear UC'} testID={'scan-' + name}
           style={s.scan} onPress={() => { Keyboard.dismiss(); setScanner(name); }}><ScanLine color={accent} size={23} /></Pressable>

@@ -41,17 +41,45 @@ initPalletCounts(db);
 initPalletCounts(db);
 const base = { sessionId: 'aberta', codigo: '000123', endereco: 'r.13.11.d', uc: '0000000123', quantidade: '12,50' };
 
-test('prefixo literal, seleção e leitura de endereço e UC com zeros', () => {
+test('prefixo literal, seleção e leitura de endereço e UC sem limite de 10 caracteres', () => {
   assert.deepEqual(suggestMaterials('0001').map(x => x.codigo), ['000123']);
   assert.deepEqual(suggestMaterials('M_').map(x => x.codigo), ['M_1']);
   assert.deepEqual(suggestMaterials('M%'), []);
   assert.equal(parseField('uc', '0000000123\r\n'), '0000000123');
+  assert.equal(parseField('uc', '123'), '123');
+  assert.equal(parseField('uc', '00000001234567890123'), '00000001234567890123');
+  assert.equal(parseField('uc', 'AB0000000123'), 'AB0000000123');
   assert.equal(parseField('endereco', 'r.13.11.d'), 'R.13.11.D');
-  assert.throws(() => parseField('uc', 'AB0000000123'));
-  assert.throws(() => parseField('uc', '00000001234'));
-  assert.throws(() => parseField('uc', '123'));
+  assert.throws(() => parseField('uc', ''));
+  assert.throws(() => parseField('uc', '   '));
   assert.throws(() => parseField('endereco', ''));
   assert.equal(parseField('uc', JSON.stringify(base)), base.uc);
+});
+
+test('migração automática de banco legado com restrição de 10 dígitos na UC', () => {
+  const legacy = new DatabaseSync(':memory:');
+  const legacyDb = {
+    execSync: sql => legacy.exec(sql),
+    getFirstSync: (sql, args = []) => legacy.prepare(sql).get(...args) ?? null,
+    getAllSync: (sql, args = []) => legacy.prepare(sql).all(...args),
+    runSync: (sql, args = []) => legacy.prepare(sql).run(...args),
+    withTransactionSync(fn) {
+      legacy.exec('BEGIN');
+      try { fn(); legacy.exec('COMMIT'); }
+      catch (e) { legacy.exec('ROLLBACK'); throw e; }
+    },
+  };
+  legacy.exec(`CREATE TABLE stock_items (codigo TEXT, descricao TEXT, ativo INTEGER);
+    CREATE TABLE pallet_counts (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL, codigo TEXT NOT NULL,
+      descricao TEXT NOT NULL, quantidade REAL NOT NULL CHECK (quantidade >= 0),
+      endereco TEXT NOT NULL, uc TEXT NOT NULL CHECK (length(uc) = 10 AND uc NOT GLOB '*[^0-9]*'),
+      created_at TEXT NOT NULL, UNIQUE (session_id, uc, codigo)
+    );
+    INSERT INTO pallet_counts VALUES ('old-1', 'aberta', '000123', 'Item', 5, 'R.13.11.D', '0000000123', '2026-11-24T00:00:00Z');`);
+  initPalletCounts(legacyDb);
+  legacy.exec(`INSERT INTO pallet_counts VALUES ('new-1', 'aberta', '000123', 'Item', 7, 'R.13.11.D', 'UC-0000000123456789', '2026-11-24T00:01:00Z');`);
+  assert.equal(legacy.prepare('SELECT COUNT(*) AS n FROM pallet_counts').get().n, 2);
 });
 
 test('quantidade digitada, inclusive zero, precisa ser numérica e explícita', () => {

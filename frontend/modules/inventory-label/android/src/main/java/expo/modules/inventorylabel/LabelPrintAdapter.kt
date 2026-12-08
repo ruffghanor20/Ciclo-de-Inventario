@@ -23,7 +23,8 @@ internal class LabelPrintAdapter(
                         callback: LayoutResultCallback, extras: Bundle?) {
     if (signal.isCanceled) { callback.onLayoutCancelled(); return }
     attributes = new
-    val info = PrintDocumentInfo.Builder("UC-" + label.uc + ".pdf")
+    val safeUc = label.uc.replace(Regex("[^\\w.-]"), "_")
+    val info = PrintDocumentInfo.Builder("UC-$safeUc.pdf")
       .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).setPageCount(1).build()
     callback.onLayoutFinished(info, old != new)
   }
@@ -40,25 +41,26 @@ internal class LabelPrintAdapter(
         val page: PdfDocument.Page = document.startPage(0)
         val landscape = document.pageWidth > document.pageHeight
         val pointsPerDot = 72f / 203.2f  // 8 dots/mm
-        val width = (if (landscape) 720 else 480) * pointsPerDot
-        val height = (if (landscape) 480 else 720) * pointsPerDot
+        val targetWidth = (if (landscape) 720 else 480) * pointsPerDot
+        val targetHeight = (if (landscape) 480 else 720) * pointsPerDot
         val content = document.pageContentRect
+        val printableWidth = content.width().toFloat().takeIf { it > 0f } ?: document.pageWidth.toFloat()
+        val printableHeight = content.height().toFloat().takeIf { it > 0f } ?: document.pageHeight.toFloat()
+        // Desenha em tamanho real quando a mídia comporta 60 × 90 mm e ajusta proporcionalmente em etiquetas menores.
+        val fitScale = minOf(1f, printableWidth / targetWidth, printableHeight / targetHeight)
+        val drawnWidth = targetWidth * fitScale
+        val drawnHeight = targetHeight * fitScale
         // PdfDocument canvases start at the top-left of the printable rectangle.
         val canvas = page.canvas
         canvas.save()
-        // Draw at actual size. Larger office paper can be used for a proof.
-        // On a nominal 60 × 90 page tolerate the integer rounding to PDF points.
-        val left = if (abs(document.pageWidth - width) < 2f) -content.left.toFloat() else 0f
-        val top = if (abs(document.pageHeight - height) < 2f) -content.top.toFloat() else 0f
+        val left = if (abs(document.pageWidth - drawnWidth) < 2f) -content.left.toFloat() else 0f
+        val top = if (abs(document.pageHeight - drawnHeight) < 2f) -content.top.toFloat() else 0f
         canvas.translate(left, top)
-        canvas.scale(pointsPerDot, pointsPerDot)
+        canvas.scale(pointsPerDot * fitScale, pointsPerDot * fitScale)
         if (!landscape) { canvas.translate(480f, 0f); canvas.rotate(90f) }
         label.draw(canvas)
         canvas.restore()
         document.finishPage(page)
-        require(document.pageWidth + 1 >= width && document.pageHeight + 1 >= height) {
-          "Escolha a mídia de 60 × 90 mm no serviço de impressão."
-        }
         if (signal.isCanceled) { callback.onWriteCancelled(); return }
         FileOutputStream(destination.fileDescriptor).use { document.writeTo(it) }
       } finally { document.close() }

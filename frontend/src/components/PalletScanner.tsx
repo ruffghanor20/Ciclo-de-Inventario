@@ -39,7 +39,7 @@ export function PalletScanner({ field, onRead, onClose }: {
           <Text style={s.info}>{permission?.canAskAgain === false ? 'Ative a câmera nas permissões do Android ou digite o valor.' : 'Permita usar a câmera para ler a etiqueta.'}</Text>
           {permission?.canAskAgain !== false && <Pressable style={s.button} onPress={request}><Text style={s.buttonText}>Permitir câmera</Text></Pressable>}
         </View>}
-        <Text accessibilityLiveRegion="polite" style={s.info}>{error || (field === 'uc' ? 'Aponte para a etiqueta de UC de 10 dígitos.' : 'Aponte para o QR da posição no estoque.')}</Text>
+        <Text accessibilityLiveRegion="polite" style={s.info}>{error || (field === 'uc' ? 'Aponte para a etiqueta de UC.' : 'Aponte para o QR da posição no estoque.')}</Text>
         <Pressable style={s.button} onPress={onClose}><Text style={s.buttonText}>Voltar e digitar</Text></Pressable>
       </SafeAreaView>
     </Modal>
