@@ -129,7 +129,21 @@ test('posição fixa preenche material e permite contagem zero sem UC', () => {
   );
   const sheet = buildPalletWorkbook(listPalletCounts('fixa')).Sheets['Inventário'];
   const cells = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
-  assert.deepEqual(cells[1], ['M01', 'Bucha', 0, 'NG01.102.A', '']);
+  assert.deepEqual(cells[1], ['M01', 'Bucha', 0, 'NG01.102.A', '', '']);
+});
+
+test('exportação preenche o lote inicial para materiais 30000000 e 40000000', () => {
+  const common = { id: 'x', session_id: 'fixa', descricao: 'Item', quantidade: 1, endereco: 'P.01', uc: '', created_at: '2026-12-15T00:00:00Z' };
+  const workbook = buildPalletWorkbook([
+    { ...common, id: 'a', codigo: '3000000012' },
+    { ...common, id: 'b', codigo: '4000000109' },
+    { ...common, id: 'c', codigo: '9000001084' },
+  ]);
+  const cells = XLSX.utils.sheet_to_json(workbook.Sheets['Inventário'], { header: 1, defval: '' });
+  assert.deepEqual(cells[0], ['Material', 'Descrição', 'Quantidade', 'Endereço', 'UC', 'Lote']);
+  assert.equal(cells[1][5], 'inicial');
+  assert.equal(cells[2][5], 'inicial');
+  assert.equal(cells[3][5], '');
 });
 
 test('quantidade digitada, inclusive zero, precisa ser numérica e explícita', () => {
@@ -157,10 +171,10 @@ test('pallets distintos, mistos, duplicação, correção e exportação XLSX re
   const workbook = XLSX.read(bytes, { type: 'buffer' });
   const sheet = workbook.Sheets['Inventário'];
   const cells = XLSX.utils.sheet_to_json(sheet, { header: 1 });
-  assert.deepEqual(cells[0], ['Material', 'Descrição', 'Quantidade', 'Endereço', 'UC']);
+  assert.deepEqual(cells[0], ['Material', 'Descrição', 'Quantidade', 'Endereço', 'UC', 'Lote']);
   const i = cells.findIndex(row => row[0] === base.codigo && row[4] === base.uc);
-  assert.deepEqual(cells[i], [base.codigo, 'Conexão Ø 25 mm "A&B"', 11.125, 'R.13.11.D', base.uc]);
-  for (const col of ['A','B','D','E']) assert.equal(sheet[col + (i + 1)].t, 's');
+  assert.deepEqual(cells[i], [base.codigo, 'Conexão Ø 25 mm "A&B"', 11.125, 'R.13.11.D', base.uc, '']);
+  for (const col of ['A','B','D','E','F']) assert.equal(sheet[col + (i + 1)].t, 's');
   assert.equal(sheet['C' + (i + 1)].t, 'n');
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM count_entries').get().n, 1);
   deleteSession('separada');
