@@ -3,6 +3,7 @@ import type { DatabaseAdapter } from './database.types';
 import { getItemByCode, type StockItem } from './itemsDB';
 import { getSessionById } from './sessionsDB';
 import { parseCountQuantity, parseField } from '../utils/palletRules';
+import { getFixedPosition, initFixedPositions } from './fixedPositionsDB';
 
 export interface PalletCount {
   id: string;
@@ -19,28 +20,33 @@ export function initPalletCounts(database: DatabaseAdapter): void {
   database.execSync(`CREATE TABLE IF NOT EXISTS pallet_counts (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL, codigo TEXT NOT NULL,
     descricao TEXT NOT NULL, quantidade REAL NOT NULL CHECK (quantidade >= 0),
-    endereco TEXT NOT NULL, uc TEXT NOT NULL CHECK (length(trim(uc)) > 0),
-    created_at TEXT NOT NULL, UNIQUE (session_id, uc, codigo)
+    endereco TEXT NOT NULL, uc TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
   )`);
   const schema = database.getFirstSync<{ sql?: string }>(
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pallet_counts'"
   );
-  if (schema?.sql && schema.sql.includes('length(uc) = 10')) {
+  const oldSchema = schema?.sql?.toLowerCase() ?? '';
+  if (oldSchema.includes('length(uc) = 10') || oldSchema.includes('length(trim(uc)) > 0') || oldSchema.includes('unique (session_id, uc, codigo)')) {
     database.withTransactionSync(() => {
-      database.execSync(`CREATE TABLE pallet_counts_v2 (
+      database.execSync('DROP TABLE IF EXISTS pallet_counts_v3');
+      database.execSync(`CREATE TABLE pallet_counts_v3 (
         id TEXT PRIMARY KEY, session_id TEXT NOT NULL, codigo TEXT NOT NULL,
         descricao TEXT NOT NULL, quantidade REAL NOT NULL CHECK (quantidade >= 0),
-        endereco TEXT NOT NULL, uc TEXT NOT NULL CHECK (length(trim(uc)) > 0),
-        created_at TEXT NOT NULL, UNIQUE (session_id, uc, codigo)
+        endereco TEXT NOT NULL, uc TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
       )`);
-      database.execSync(`INSERT INTO pallet_counts_v2 (id, session_id, codigo, descricao, quantidade, endereco, uc, created_at)
+      database.execSync(`INSERT INTO pallet_counts_v3 (id, session_id, codigo, descricao, quantidade, endereco, uc, created_at)
         SELECT id, session_id, codigo, descricao, quantidade, endereco, uc, created_at FROM pallet_counts`);
       database.execSync('DROP TABLE pallet_counts');
-      database.execSync('ALTER TABLE pallet_counts_v2 RENAME TO pallet_counts');
+      database.execSync('ALTER TABLE pallet_counts_v3 RENAME TO pallet_counts');
     });
   }
   database.execSync('CREATE INDEX IF NOT EXISTS idx_pallet_history ON pallet_counts(session_id, created_at DESC)');
+  database.execSync("CREATE UNIQUE INDEX IF NOT EXISTS idx_pallet_uc_material ON pallet_counts(session_id, uc, codigo) WHERE length(trim(uc)) > 0");
+  database.execSync("CREATE UNIQUE INDEX IF NOT EXISTS idx_pallet_fixed_material ON pallet_counts(session_id, endereco, codigo) WHERE length(trim(uc)) = 0");
   database.execSync('CREATE INDEX IF NOT EXISTS idx_stock_codigo_prefix ON stock_items(codigo COLLATE NOCASE)');
+  initFixedPositions(database);
 }
 
 export function suggestMaterials(prefix: string): StockItem[] {
@@ -67,8 +73,8 @@ export function getPalletTotal(sessionId: string): number {
 export function savePalletCount(input: {
   sessionId: string; codigo: string; quantidade: string; endereco: string; uc: string; editingId?: string;
 }): PalletCount {
-  const uc = parseField('uc', input.uc);
   const endereco = parseField('endereco', input.endereco);
+  const uc = input.uc.trim() ? parseField('uc', input.uc) : '';
   const quantidade = parseCountQuantity(input.quantidade);
   let saved!: PalletCount;
   db.withTransactionSync(() => {
@@ -76,11 +82,28 @@ export function savePalletCount(input: {
     if (session?.status !== 'aberta') throw new Error('Esta sessão está encerrada. Abra a sessão de inventário desejada.');
     const item = getItemByCode(input.codigo);
     if (!item) throw new Error('Selecione um material cadastrado.');
-    const siblings = db.getAllSync<PalletCount>('SELECT * FROM pallet_counts WHERE session_id = ? AND uc = ?', [session.id, uc]);
-    for (const other of siblings) {
-      if (other.id === input.editingId) continue;
-      if (other.endereco !== endereco) throw new Error(`A UC ${uc} já está na posição ${other.endereco} nesta sessão.`);
-      if (other.codigo === item.codigo) throw new Error('Material já contado nesta UC. Abra o histórico para corrigir a contagem.');
+    const fixedPosition = getFixedPosition(endereco);
+    if (fixedPosition && fixedPosition.codigo !== item.codigo) {
+      throw new Error(`A posição ${endereco} está vinculada ao material ${fixedPosition.codigo}.`);
+    }
+    if (!uc && !fixedPosition) {
+      throw new Error('Informe a UC do pallet. A UC só é opcional para uma posição fixa importada.');
+    }
+    if (uc) {
+      const siblings = db.getAllSync<PalletCount>('SELECT * FROM pallet_counts WHERE session_id = ? AND uc = ?', [session.id, uc]);
+      for (const other of siblings) {
+        if (other.id === input.editingId) continue;
+        if (other.endereco !== endereco) throw new Error(`A UC ${uc} já está na posição ${other.endereco} nesta sessão.`);
+        if (other.codigo === item.codigo) throw new Error('Material já contado nesta UC. Abra o histórico para corrigir a contagem.');
+      }
+    } else {
+      const siblings = db.getAllSync<PalletCount>(
+        "SELECT * FROM pallet_counts WHERE session_id = ? AND endereco = ? AND codigo = ? AND uc = ''",
+        [session.id, endereco, item.codigo]
+      );
+      if (siblings.some(other => other.id !== input.editingId)) {
+        throw new Error('Esta posição fixa já foi contada. Abra o histórico para corrigir a contagem.');
+      }
     }
     if (input.editingId) {
       const existing = db.getFirstSync<PalletCount>('SELECT * FROM pallet_counts WHERE session_id = ? AND id = ?', [session.id, input.editingId]);

@@ -5,6 +5,8 @@ Aplicação completa de **contagem cíclica e auditoria de estoque** para ambien
 
 No Android, abra **Inventário geral por UC**. O APK dedicado **Inventário Geral** abre direto nessa tela e mantém sua própria base SQLite. O catálogo começa vazio. Importe uma planilha com `Material` e `Descrição` na primeira linha da primeira aba. A coluna `Unidade` é opcional. Use o tipo Texto para códigos com zeros à esquerda. Também é possível cadastrar um material no menu do coletor.
 
+Para materiais fixos, use **Importar posições fixas XLSX**. A primeira aba pode conter vários pares `posição | material` lado a lado, como nas áreas Rua, Armário, Gaveteiro, Prateleira e Mezanino. Ao ler a posição, o coletor normaliza códigos como `NG01102.A` para `NG01.102.A`, busca o material vinculado e preenche código e descrição pelo catálogo. Nessa situação, a UC é opcional e uma posição vazia pode ser registrada com quantidade zero. Uma nova importação substitui a base anterior de posições fixas.
+
 1. Leia o QR da posição, por exemplo `R.13.11.D`. Aplique a etiqueta de UC inicial no pallet e leia seus dez dígitos. Os dois campos permitem digitação e leitores que funcionam como teclado.
 2. Digite o início do código, toque no material e confira a descrição e a unidade. Informe a quantidade, por exemplo `12,5`, e toque em **Finalizar contagem**.
 3. Para imprimir em cada finalização, ative **Imprimir etiqueta ao finalizar**. Em **Configurar impressora**, use o serviço de impressão cadastrado no Android ou selecione a Zebra já pareada por Bluetooth clássico. Na ZQ510 de 203 dpi, monte a bobina com 60 mm de largura e 90 mm no sentido do avanço. Pelo serviço de impressão, selecione essa mídia e tamanho real. A conexão Bluetooth direta envia uma etiqueta ZPL de 480 × 720 pontos.

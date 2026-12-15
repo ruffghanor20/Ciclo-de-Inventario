@@ -10,6 +10,8 @@ import { CountEntry } from '../db/countsDB';
 import { createItem, getItemByCode, normalizeCodigo, updateItem } from '../db/itemsDB';
 import { Session } from '../db/sessionsDB';
 import { getUsername } from '../db/settingsDB';
+import { replaceFixedPositions } from '../db/fixedPositionsDB';
+import { parseFixedPositionRows } from './fixedPositionWorkbook';
 import {
   adjustToBusinessDay,
   calculateNextCountDate,
@@ -21,6 +23,15 @@ export type ImportXlsxSummary = {
   created: number;
   updated: number;
   ignored: number;
+  fileName: string;
+};
+
+export type ImportFixedPositionsSummary = {
+  imported: number;
+  empty: number;
+  ignored: number;
+  duplicates: number;
+  missingCatalog: number;
   fileName: string;
 };
 
@@ -102,6 +113,68 @@ function getResponsibleName(session: Session): string {
   return session.responsavel?.trim() || 'Operador';
 }
 
+async function pickXlsxWorkbook(): Promise<{ workbook: ReturnType<typeof XLSX.read>; fileName: string } | null> {
+  const picked = await DocumentPicker.getDocumentAsync({
+    type: XLSX_MIME_TYPES,
+    copyToCacheDirectory: true,
+    multiple: false,
+  });
+  if (picked.canceled || !picked.assets?.length) return null;
+
+  const file = picked.assets[0];
+  let workbook: ReturnType<typeof XLSX.read>;
+  try {
+    const webFile = (file as { file?: File }).file;
+    const buffer = webFile
+      ? await webFile.arrayBuffer()
+      : await (await fetch(file.uri)).arrayBuffer();
+    workbook = XLSX.read(buffer, { type: 'array' });
+  } catch {
+    const base64Raw = await FileSystem.readAsStringAsync(file.uri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    const base64 = base64Raw.includes(',')
+      ? base64Raw.substring(base64Raw.indexOf(',') + 1)
+      : base64Raw;
+    workbook = XLSX.read(base64, { type: 'base64' });
+  }
+  return { workbook, fileName: file.name ?? 'planilha.xlsx' };
+}
+
+export async function importFixedPositionsFromXLSX(): Promise<ImportFixedPositionsSummary | null> {
+  const picked = await pickXlsxWorkbook();
+  if (!picked) return null;
+
+  const firstSheetName = picked.workbook.SheetNames[0];
+  if (!firstSheetName) throw new Error('Planilha sem abas válidas.');
+  const rows = XLSX.utils.sheet_to_json(picked.workbook.Sheets[firstSheetName], {
+    header: 1,
+    raw: false,
+    defval: '',
+    blankrows: false,
+  }) as unknown[][];
+  const parsed = parseFixedPositionRows(rows);
+  if (!parsed.mappings.length) {
+    throw new Error('Nenhum par válido de posição e material foi encontrado na primeira aba.');
+  }
+  if (parsed.conflicts) {
+    throw new Error(`A planilha tem ${parsed.conflicts} posição(ões) vinculada(s) a materiais diferentes.`);
+  }
+
+  replaceFixedPositions(parsed.mappings);
+  const missingCatalog = new Set(
+    parsed.mappings.filter(mapping => !getItemByCode(mapping.codigo)).map(mapping => mapping.codigo)
+  ).size;
+  return {
+    imported: parsed.mappings.length,
+    empty: parsed.empty,
+    ignored: parsed.ignored,
+    duplicates: parsed.duplicates,
+    missingCatalog,
+    fileName: picked.fileName,
+  };
+}
+
 export async function exportXLSX(entries: CountEntry[], session: Session): Promise<void> {
   const responsavel = getResponsibleName(session);
   const header = ['Código', 'Descrição', 'Saldo Sistema', 'Contado', 'Diferença', 'Custo do Ajuste', 'Localização', 'Observação', 'Responsável', 'Data/Hora'];
@@ -151,7 +224,7 @@ export async function exportXLSX(entries: CountEntry[], session: Session): Promi
 
 export async function exportPalletXLSX(session: Session): Promise<string | null> {
   const entries = listPalletCounts(session.id);
-  if (!entries.length) throw new Error('A sessão ainda não tem contagens por UC.');
+  if (!entries.length) throw new Error('A sessão ainda não tem contagens.');
   const workbook = buildPalletWorkbook(entries);
   const stamp = new Date().toISOString().replace(/[-:.]/g, '');
   const filename = `inventario_${sanitizeFileName(session.nome)}_${session.id.slice(0, 8)}_${stamp}.xlsx`;
@@ -181,34 +254,9 @@ export async function exportPalletXLSX(session: Session): Promise<string | null>
 }
 
 export async function importItemsFromXLSX(mode: 'estoque' | 'catalogo' = 'estoque'): Promise<ImportXlsxSummary | null> {
-  const picked = await DocumentPicker.getDocumentAsync({
-    type: XLSX_MIME_TYPES,
-    copyToCacheDirectory: true,
-    multiple: false,
-  });
-
-  if (picked.canceled || !picked.assets?.length) {
-    return null;
-  }
-
-  const file = picked.assets[0];
-  let workbook: ReturnType<typeof XLSX.read>;
-
-  try {
-    const webFile = (file as { file?: File }).file;
-    const buffer = webFile
-      ? await webFile.arrayBuffer()
-      : await (await fetch(file.uri)).arrayBuffer();
-    workbook = XLSX.read(buffer, { type: 'array' });
-  } catch {
-    const base64Raw = await FileSystem.readAsStringAsync(file.uri, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-    const base64 = base64Raw.includes(',')
-      ? base64Raw.substring(base64Raw.indexOf(',') + 1)
-      : base64Raw;
-    workbook = XLSX.read(base64, { type: 'base64' });
-  }
+  const picked = await pickXlsxWorkbook();
+  if (!picked) return null;
+  const { workbook } = picked;
 
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) {
@@ -293,6 +341,6 @@ export async function importItemsFromXLSX(mode: 'estoque' | 'catalogo' = 'estoqu
     created,
     updated,
     ignored,
-    fileName: file.name ?? 'planilha.xlsx',
+    fileName: picked.fileName,
   };
 }

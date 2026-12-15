@@ -6,11 +6,12 @@ import { Archive, Check, ClipboardList, FileSpreadsheet, History, MapPin, Pencil
 import { getItemByCode, type StockItem } from '../src/db/itemsDB';
 import { ensureOpenSession, getSessionById, type Session } from '../src/db/sessionsDB';
 import { getPalletTotal, listPalletCounts, savePalletCount, suggestMaterials, type PalletCount } from '../src/db/palletDB';
-import { exportPalletXLSX, importItemsFromXLSX } from '../src/services/xlsxService';
+import { getFixedPosition, getFixedPositionMaterial } from '../src/db/fixedPositionsDB';
+import { exportPalletXLSX, importFixedPositionsFromXLSX, importItemsFromXLSX } from '../src/services/xlsxService';
 import { preferredPrinter, printPallet, setPreferredPrinter, type Printer } from '../src/services/labelPrinter';
 import { CollectorPrinter } from '../src/components/CollectorPrinter';
 import { PalletScanner } from '../src/components/PalletScanner';
-import { type ScanField } from '../src/utils/palletRules';
+import { parseField, type ScanField } from '../src/utils/palletRules';
 
 const muted = '#a5b5c9';
 const accent = '#85caff';
@@ -29,6 +30,7 @@ export default function Coletor() {
   const [query, setQuery] = useState('');
   const [item, setItem] = useState<StockItem | null>(null);
   const [quantity, setQuantity] = useState('');
+  const [fixedPositionCode, setFixedPositionCode] = useState<string | null>(null);
   const [editing, setEditing] = useState<string>();
   const [scanner, setScanner] = useState<ScanField | null>(null);
   const [printerOpen, setPrinterOpen] = useState(false);
@@ -50,7 +52,7 @@ export default function Coletor() {
   const formScroll = useRef<ScrollView>(null);
   const isOpen = session?.status === 'aberta';
   const clearForm = useCallback(() => {
-    setAddress(''); setUC(''); setQuery(''); setItem(null); setQuantity(''); setEditing(undefined);
+    setAddress(''); setUC(''); setQuery(''); setItem(null); setQuantity(''); setEditing(undefined); setFixedPositionCode(null);
     formScroll.current?.scrollTo({ y: 0, animated: false });
   }, []);
 
@@ -85,13 +87,47 @@ export default function Coletor() {
     finally { lock.current = false; setBusy(false); }
   };
   function selectItem(found: StockItem) {
-    setItem(found); setQuery(found.codigo); setError(''); qtyInput.current?.focus();
+    setItem(found); setQuery(found.codigo); setError(''); focusQuantity();
+  }
+  function revealQuantity() {
+    setTimeout(() => formScroll.current?.scrollToEnd({ animated: true }), Platform.OS === 'android' ? 250 : 100);
+  }
+  function focusQuantity() {
+    setTimeout(() => qtyInput.current?.focus(), 180);
+  }
+  function resolveAddress(raw: string, afterScan = false) {
+    try {
+      setError('');
+      setMessage('');
+      const normalized = parseField('endereco', raw);
+      setAddress(normalized);
+      const mapping = getFixedPosition(normalized);
+      setFixedPositionCode(mapping?.codigo ?? null);
+      if (!mapping) {
+        if (afterScan) { setItem(null); setQuery(''); setUC(''); }
+        if (afterScan) setTimeout(() => ucInput.current?.focus(), 180);
+        return;
+      }
+
+      setUC('');
+      setQuery(mapping.codigo);
+      const found = getFixedPositionMaterial(normalized);
+      setItem(found);
+      if (!found) {
+        setError(`A posição ${normalized} está vinculada ao material ${mapping.codigo}, que não está no catálogo importado.`);
+        return;
+      }
+      setMessage(`Posição fixa: material ${mapping.codigo}. UC opcional.`);
+      focusQuantity();
+    } catch (e) {
+      setError(errorText(e));
+    }
   }
   function read(field: ScanField, value: string) {
     setScanner(null);
     setError('');
-    if (field === 'endereco') { setAddress(value); ucInput.current?.focus(); }
-    else { setUC(value); materialInput.current?.focus(); }
+    if (field === 'endereco') resolveAddress(value, true);
+    else { setUC(value); fixedPositionCode ? focusQuantity() : materialInput.current?.focus(); }
   }
   async function print(entry: PalletCount) {
     await printPallet(entry, printer);
@@ -103,7 +139,7 @@ export default function Coletor() {
     if (!selected) throw new Error('Digite o código e selecione o material cadastrado.');
     const entry = savePalletCount({ sessionId: session.id, codigo: selected.codigo, endereco: address, uc, quantidade: quantity, editingId: editing });
     Keyboard.dismiss(); clearForm(); setLast(entry); setTotal(getPalletTotal(session.id));
-    setMessage(`Contagem salva para a UC ${entry.uc}.`);
+    setMessage(entry.uc ? `Contagem salva para a UC ${entry.uc}.` : `Contagem salva para a posição fixa ${entry.endereco}.`);
     if (autoPrint) {
       try { await print(entry); }
       catch (e) { setError(`Contagem salva. Impressão pendente: ${errorText(e)}`); }
@@ -112,6 +148,7 @@ export default function Coletor() {
   function edit(entry: PalletCount) {
     setView('count'); setEditing(entry.id); setAddress(entry.endereco); setUC(entry.uc);
     setItem(getItemByCode(entry.codigo)); setQuery(entry.codigo); setQuantity(String(entry.quantidade).replace('.', ','));
+    setFixedPositionCode(getFixedPosition(entry.endereco)?.codigo ?? null);
     setError(''); setMessage(''); setLast(null);
   }
   const exportFile = () => run(async () => {
@@ -126,18 +163,27 @@ export default function Coletor() {
       setMessage(`Catálogo: ${result.created} novos, ${result.updated} atualizados e ${result.ignored} ignorados.`);
     }
   });
+  const importPositionFile = () => run(async () => {
+    const result = await importFixedPositionsFromXLSX();
+    if (result) {
+      setMessage(`Posições fixas: ${result.imported} importadas, ${result.empty} sem material e ${result.ignored} ignoradas.${result.duplicates ? ` ${result.duplicates} duplicadas.` : ''}${result.missingCatalog ? ` ${result.missingCatalog} materiais não estão no catálogo.` : ''}`);
+    }
+  });
 
   function field(name: ScanField) {
     const isAddress = name === 'endereco';
     return <View style={s.field}>
-      <Text style={s.caption}>{isAddress ? 'Endereço da posição' : 'UC do pallet'}</Text>
+      <Text style={s.caption}>{isAddress ? 'Endereço da posição' : fixedPositionCode ? 'UC do pallet (opcional)' : 'UC do pallet'}</Text>
       <View style={s.row}>
         <TextInput ref={isAddress ? addressInput : ucInput} testID={'field-' + name}
-          style={[s.input, s.grow]} value={isAddress ? address : uc} onChangeText={isAddress ? setAddress : setUC}
+          style={[s.input, s.grow]} value={isAddress ? address : uc} onChangeText={isAddress ? value => {
+            setAddress(value);
+            if (fixedPositionCode) { setFixedPositionCode(null); setItem(null); setQuery(''); }
+          } : setUC}
           accessibilityLabel={isAddress ? 'Endereço da posição' : 'UC do pallet'} autoCapitalize={isAddress ? 'characters' : 'none'}
           autoCorrect={false} keyboardType="default"
           placeholder={isAddress ? 'R.13.11.D' : 'Código da UC'} placeholderTextColor={muted}
-          returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => (isAddress ? ucInput : materialInput).current?.focus()} />
+          returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => isAddress ? resolveAddress(address, true) : materialInput.current?.focus()} />
         <Pressable accessibilityRole="button" accessibilityLabel={isAddress ? 'Escanear endereço' : 'Escanear UC'} testID={'scan-' + name}
           style={s.scan} onPress={() => { Keyboard.dismiss(); setScanner(name); }}><ScanLine color={accent} size={23} /></Pressable>
       </View>
@@ -145,7 +191,7 @@ export default function Coletor() {
   }
 
   return <SafeAreaView style={s.safe}>
-    <KeyboardAvoidingView style={s.grow} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={s.grow} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <View style={s.header}>
         <View style={s.row}><View style={s.logo}><Archive size={22} color="#0a1c2b" /></View>
           <View style={s.grow}><Text style={s.title}>Inventário geral</Text>
@@ -155,6 +201,7 @@ export default function Coletor() {
         </View>
         {toolsOpen && <View style={s.tools}>
           <Pressable style={s.tool} disabled={busy} onPress={importFile}><Upload size={17} color={accent} /><Text style={s.link}>Importar catálogo XLSX</Text></Pressable>
+          <Pressable style={s.tool} disabled={busy} onPress={importPositionFile}><MapPin size={17} color={accent} /><Text style={s.link}>Importar posições fixas XLSX</Text></Pressable>
           <Pressable style={s.tool} onPress={() => router.push('/(tabs)/inventory')}><Archive size={17} color={accent} /><Text style={s.link}>Cadastrar material</Text></Pressable>
           <Pressable style={s.tool} onPress={() => router.push('/(tabs)/sessions')}><History size={17} color={accent} /><Text style={s.link}>Sessões</Text></Pressable>
           <Pressable style={s.tool} onPress={() => setPrinterOpen(true)}><PrinterIcon size={17} color={accent} /><Text style={s.link}>{printer?.name ?? 'Configurar impressora'}</Text></Pressable>
@@ -165,16 +212,18 @@ export default function Coletor() {
         </View>
       </View>
       {!!(message || error) && <Text accessibilityLiveRegion="polite" style={[s.notice, error ? s.error : s.success]}>{error || message}</Text>}
-      {view === 'count' ? <ScrollView ref={formScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
+      {view === 'count' ? <ScrollView ref={formScroll} style={s.grow} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={s.content}>
         {editing && <View style={s.between}><Text style={s.label}>Corrigir contagem</Text><Pressable onPress={clearForm}><Text style={s.link}>Cancelar edição</Text></Pressable></View>}
         <View style={s.card}>
           <View style={s.section}><MapPin size={18} color={accent} /><Text style={s.label}>Identificação do pallet</Text></View>
           {field('endereco')}{field('uc')}
+          {fixedPositionCode && <Text style={s.selected}>Posição fixa vinculada ao material {fixedPositionCode}. UC opcional.</Text>}
         </View>
         <View style={s.card}>
           <View style={s.section}><Archive size={18} color={accent} /><Text style={s.label}>Material e quantidade</Text></View>
           <View style={s.field}><Text style={s.caption}>Código do material</Text>
             <TextInput ref={materialInput} testID="collector-material" style={s.input} value={query} placeholder="Digite o início do código" placeholderTextColor={muted}
+              editable={!fixedPositionCode}
               autoCapitalize="characters" autoCorrect={false} returnKeyType="next" submitBehavior="submit" accessibilityLabel="Código do material"
               onChangeText={value => { setQuery(value); setItem(null); }} onSubmitEditing={() => {
                 const match = getItemByCode(query);
@@ -185,14 +234,14 @@ export default function Coletor() {
             {!item && query.trim() !== '' && !suggestions.length && <Text style={s.secondary}>Nenhum material encontrado. Confira o código ou importe o catálogo.</Text>}
           </View>
           <View style={s.field}><Text style={s.caption}>Quantidade contada{item?.unidade ? ` (${item.unidade})` : ''}</Text>
-            <TextInput ref={qtyInput} testID="collector-quantity" style={[s.input, s.quantity]} value={quantity} onChangeText={setQuantity} placeholder="0" placeholderTextColor={muted} keyboardType="decimal-pad" accessibilityLabel="Quantidade contada" returnKeyType="done" />
+            <TextInput ref={qtyInput} testID="collector-quantity" style={[s.input, s.quantity]} value={quantity} onChangeText={setQuantity} onFocus={revealQuantity} placeholder="0" placeholderTextColor={muted} keyboardType="decimal-pad" accessibilityLabel="Quantidade contada" returnKeyType="done" />
           </View>
           <View style={s.between}><Text style={s.caption}>Imprimir etiqueta ao finalizar</Text><Switch accessibilityLabel="Imprimir etiqueta ao finalizar" value={autoPrint} onValueChange={setAutoPrint} /></View>
         </View>
         <Pressable testID="collector-save" accessibilityRole="button" disabled={busy || !isOpen} style={[s.primary, (busy || !isOpen) && s.disabled]} onPress={save}>
           {busy ? <ActivityIndicator color="#0a1b28" /> : <Check color="#0a1b28" size={22} />}<Text style={s.primaryText}>{editing ? 'Salvar correção' : 'Finalizar contagem'}</Text>
         </Pressable>
-        {last && <Pressable style={s.outline} disabled={busy} onPress={() => run(() => print(last))}><PrinterIcon size={17} color={accent} /><Text style={s.link}>Imprimir etiqueta · {last.uc}</Text></Pressable>}
+        {last && <Pressable style={s.outline} disabled={busy} onPress={() => run(() => print(last))}><PrinterIcon size={17} color={accent} /><Text style={s.link}>Imprimir etiqueta · {last.uc || last.endereco}</Text></Pressable>}
         {!total && !last && <Pressable style={s.outline} disabled={busy} onPress={importFile}><Upload size={17} color={accent} /><Text style={s.link}>Importar catálogo de materiais</Text></Pressable>}
       </ScrollView> : <FlatList style={s.grow} keyboardShouldPersistTaps="handled" data={visible} keyExtractor={e => e.id} contentContainerStyle={s.content}
         ListHeaderComponent={<View style={s.field}><Pressable testID="collector-export" disabled={busy || !total} style={[s.primary, !total && s.disabled]} onPress={exportFile}>
@@ -202,7 +251,7 @@ export default function Coletor() {
         renderItem={({ item: entry }) => <View style={s.card}>
           <View style={s.between}><Text style={[s.code, s.grow]}>{entry.codigo}</Text><Text style={s.amount}>{format(entry.quantidade)}</Text></View>
           <Text style={s.caption}>{entry.descricao}</Text>
-          <Text style={s.secondary}>{entry.endereco}   ·   UC {entry.uc}</Text>
+          <Text style={s.secondary}>{entry.endereco}   ·   {entry.uc ? `UC ${entry.uc}` : 'Sem UC'}</Text>
           <View style={s.row}>
             <Pressable style={s.tool} disabled={busy} onPress={() => run(() => print(entry))}><PrinterIcon size={16} color={accent} /><Text style={s.link}>Imprimir</Text></Pressable>
             {isOpen && <Pressable style={s.tool} disabled={busy} onPress={() => edit(entry)}><Pencil size={16} color={accent} /><Text style={s.link}>Corrigir</Text></Pressable>}
@@ -229,7 +278,7 @@ const s = StyleSheet.create({
   tabs: { flexDirection: 'row', borderRadius: 10, padding: 3, backgroundColor: '#1b2736' },
   tab: { flex: 1, height: 39, justifyContent: 'center', alignItems: 'center', gap: 8, flexDirection: 'row', borderRadius: 8 },
   tabActive: { backgroundColor: '#30465b' }, tabText: { color: '#edf4fb', fontSize: 14, fontWeight: '600' },
-  content: { padding: 14, paddingBottom: 32, gap: 12 }, card: { backgroundColor: '#192432', borderColor: '#304054', borderWidth: 1, borderRadius: 12, padding: 14, gap: 12 },
+  content: { padding: 14, paddingBottom: 48, gap: 12 }, card: { backgroundColor: '#192432', borderColor: '#304054', borderWidth: 1, borderRadius: 12, padding: 14, gap: 12 },
   section: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 2 },
   label: { fontSize: 17, fontWeight: '700', color: '#eef3fa' }, field: { gap: 7 },
   caption: { color: '#d4deea', fontSize: 14, fontWeight: '500', flexShrink: 1 },

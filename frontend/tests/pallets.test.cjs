@@ -28,13 +28,15 @@ const db = {
 const database = require('../src/db/database');
 database.db = db;
 const { initPalletCounts, listPalletCounts, savePalletCount, suggestMaterials } = require('../src/db/palletDB');
+const { getFixedPosition, replaceFixedPositions } = require('../src/db/fixedPositionsDB');
+const { parseFixedPositionRows } = require('../src/services/fixedPositionWorkbook');
 const { buildPalletWorkbook } = require('../src/services/palletWorkbook');
-const { parseField, parseCountQuantity } = require('../src/utils/palletRules');
+const { normalizeFixedPosition, parseField, parseCountQuantity } = require('../src/utils/palletRules');
 const { deleteSession } = require('../src/db/sessionsDB');
 sqlite.exec(`CREATE TABLE stock_items (codigo TEXT, descricao TEXT, ativo INTEGER);
   INSERT INTO stock_items VALUES ('000123', 'Conexão Ø 25 mm "A&B"', 1), ('M_1', 'União', 1), ('M01', 'Bucha', 1);
   CREATE TABLE inventory_sessions (id TEXT PRIMARY KEY, status TEXT);
-  INSERT INTO inventory_sessions VALUES ('aberta', 'aberta'), ('separada', 'aberta'), ('fechada', 'fechada');
+  INSERT INTO inventory_sessions VALUES ('aberta', 'aberta'), ('separada', 'aberta'), ('fixa', 'aberta'), ('fechada', 'fechada');
   CREATE TABLE count_entries (session_id TEXT, codigo TEXT);
   INSERT INTO count_entries VALUES ('aberta','LEGADO');`);
 initPalletCounts(db);
@@ -50,13 +52,16 @@ test('prefixo literal, seleção e leitura de endereço e UC sem limite de 10 ca
   assert.equal(parseField('uc', '00000001234567890123'), '00000001234567890123');
   assert.equal(parseField('uc', 'AB0000000123'), 'AB0000000123');
   assert.equal(parseField('endereco', 'r.13.11.d'), 'R.13.11.D');
+  assert.equal(parseField('endereco', 'NG01102.A'), 'NG01.102.A');
+  assert.equal(normalizeFixedPosition('NR01.14 .C'), 'NR01.14.C');
+  assert.equal(normalizeFixedPosition('NR02.111C'), 'NR02.111.C');
   assert.throws(() => parseField('uc', ''));
   assert.throws(() => parseField('uc', '   '));
   assert.throws(() => parseField('endereco', ''));
   assert.equal(parseField('uc', JSON.stringify(base)), base.uc);
 });
 
-test('migração automática de banco legado com restrição de 10 dígitos na UC', () => {
+test('migração automática do banco legado conserva dados e passa a aceitar UC vazia', () => {
   const legacy = new DatabaseSync(':memory:');
   const legacyDb = {
     execSync: sql => legacy.exec(sql),
@@ -79,7 +84,52 @@ test('migração automática de banco legado com restrição de 10 dígitos na U
     INSERT INTO pallet_counts VALUES ('old-1', 'aberta', '000123', 'Item', 5, 'R.13.11.D', '0000000123', '2026-11-24T00:00:00Z');`);
   initPalletCounts(legacyDb);
   legacy.exec(`INSERT INTO pallet_counts VALUES ('new-1', 'aberta', '000123', 'Item', 7, 'R.13.11.D', 'UC-0000000123456789', '2026-11-24T00:01:00Z');`);
-  assert.equal(legacy.prepare('SELECT COUNT(*) AS n FROM pallet_counts').get().n, 2);
+  legacy.exec(`INSERT INTO pallet_counts VALUES ('fixed-1', 'aberta', 'M01', 'Bucha', 0, 'NG01.102.A', '', '2026-11-24T00:02:00Z');`);
+  assert.equal(legacy.prepare('SELECT COUNT(*) AS n FROM pallet_counts').get().n, 3);
+});
+
+test('planilha em blocos relaciona posição ao material e ignora vazios e EXCESSOS', () => {
+  const parsed = parseFixedPositionRows([
+    ['GAVETEIRO 1', '', '', 'ARMÁRIO 1'],
+    ['NG01.102.A', 9000001084, '', 'NA01.01.A', '9000500771'],
+    ['NR01.14 .C', '9000500571', '', 'NA01.02.A', ''],
+    ['NR02.111C', '9000001567', '', 'NA01.03.A', 'EXCESSOS'],
+  ]);
+  assert.deepEqual(parsed.mappings, [
+    { endereco: 'NG01.102.A', codigo: '9000001084' },
+    { endereco: 'NA01.01.A', codigo: '9000500771' },
+    { endereco: 'NR01.14.C', codigo: '9000500571' },
+    { endereco: 'NR02.111.C', codigo: '9000001567' },
+  ]);
+  assert.equal(parsed.empty, 1);
+  assert.equal(parsed.ignored, 1);
+  replaceFixedPositions([
+    { endereco: 'NG01.102.A', codigo: 'M01' },
+    { endereco: 'NA01.01.A', codigo: '000123' },
+  ]);
+  assert.equal(getFixedPosition('NG01102.A').codigo, 'M01');
+});
+
+test('posição fixa preenche material e permite contagem zero sem UC', () => {
+  const fixed = savePalletCount({ sessionId: 'fixa', codigo: 'M01', endereco: 'NG01102.A', uc: '', quantidade: '0' });
+  assert.equal(fixed.endereco, 'NG01.102.A');
+  assert.equal(fixed.uc, '');
+  assert.equal(fixed.quantidade, 0);
+  assert.throws(
+    () => savePalletCount({ sessionId: 'fixa', codigo: 'M01', endereco: 'NG01.102.A', uc: '', quantidade: '1' }),
+    /já foi contada/
+  );
+  assert.throws(
+    () => savePalletCount({ sessionId: 'fixa', codigo: '000123', endereco: 'NG01.102.A', uc: '', quantidade: '1' }),
+    /vinculada ao material M01/
+  );
+  assert.throws(
+    () => savePalletCount({ sessionId: 'fixa', codigo: 'M01', endereco: 'R.99.01.A', uc: '', quantidade: '1' }),
+    /UC só é opcional/
+  );
+  const sheet = buildPalletWorkbook(listPalletCounts('fixa')).Sheets['Inventário'];
+  const cells = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+  assert.deepEqual(cells[1], ['M01', 'Bucha', 0, 'NG01.102.A', '']);
 });
 
 test('quantidade digitada, inclusive zero, precisa ser numérica e explícita', () => {

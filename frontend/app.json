@@ -19,6 +19,7 @@
     },
     "android": {
       "package": "com.ruffghanor20.estoqueaudit",
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#09090B"
