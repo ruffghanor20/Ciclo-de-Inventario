@@ -31,12 +31,15 @@ const { initPalletCounts, listPalletCounts, savePalletCount, suggestMaterials } 
 const { getFixedPosition, replaceFixedPositions } = require('../src/db/fixedPositionsDB');
 const { parseFixedPositionRows } = require('../src/services/fixedPositionWorkbook');
 const { buildPalletWorkbook } = require('../src/services/palletWorkbook');
+const { createZq630Printer, mmToDots203, parseStoredPrinter, ZQ630_PROFILE } = require('../src/services/printerProfile');
+const { preferredPrinter, setPreferredPrinter } = require('../src/services/printerSettings');
 const { normalizeFixedPosition, parseField, parseCountQuantity } = require('../src/utils/palletRules');
 const { deleteSession } = require('../src/db/sessionsDB');
 sqlite.exec(`CREATE TABLE stock_items (codigo TEXT, descricao TEXT, ativo INTEGER);
   INSERT INTO stock_items VALUES ('000123', 'Conexão Ø 25 mm "A&B"', 1), ('M_1', 'União', 1), ('M01', 'Bucha', 1);
   CREATE TABLE inventory_sessions (id TEXT PRIMARY KEY, status TEXT);
   INSERT INTO inventory_sessions VALUES ('aberta', 'aberta'), ('separada', 'aberta'), ('fixa', 'aberta'), ('fechada', 'fechada');
+  CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT NOT NULL);
   CREATE TABLE count_entries (session_id TEXT, codigo TEXT);
   INSERT INTO count_entries VALUES ('aberta','LEGADO');`);
 initPalletCounts(db);
@@ -152,6 +155,27 @@ test('quantidade digitada, inclusive zero, precisa ser numérica e explícita', 
   }
   assert.equal(parseCountQuantity('0'), 0);
   assert.equal(parseCountQuantity('0,125'), 0.125);
+});
+
+test('perfil ZQ630 converte medidas, persiste as duas dimensões e preserva perfil legado', () => {
+  assert.equal(mmToDots203(60), 480);
+  assert.equal(mmToDots203(90), 720);
+  const zebra = createZq630Printer(
+    { name: 'ZQ630', address: '00:11:22:33:44:55' },
+    'cpcl',
+    { widthMm: 90, feedLengthMm: 60, rotation: 0, offsetXmm: 1.5, offsetYmm: -2 },
+  );
+  assert.equal(zebra.profile, ZQ630_PROFILE);
+  assert.equal(zebra.label.widthMm, 90);
+  assert.equal(zebra.label.feedLengthMm, 60);
+  assert.equal(zebra.label.rotation, 0);
+  setPreferredPrinter(zebra);
+  assert.deepEqual(preferredPrinter(), zebra);
+
+  const legacy = { name: 'Impressora antiga', address: 'AA:BB', connection: 'bluetooth', protocol: 'zpl', widthMm: 60 };
+  setPreferredPrinter(legacy);
+  assert.deepEqual(preferredPrinter(), legacy);
+  assert.deepEqual(parseStoredPrinter(JSON.stringify(legacy)), legacy);
 });
 
 test('pallets distintos, mistos, duplicação, correção e exportação XLSX real', () => {

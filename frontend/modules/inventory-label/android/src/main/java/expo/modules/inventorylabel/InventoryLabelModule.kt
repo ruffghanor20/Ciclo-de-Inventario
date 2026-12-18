@@ -22,6 +22,17 @@ class InventoryLabelModule : Module() {
         widthMm ?: 60
       )
     }
+    AsyncFunction("sendBluetoothConfigured") { payload: String, quantity: String, address: String, configJson: String ->
+      BluetoothPrinter.sendConfigured(
+        requireNotNull(appContext.reactContext),
+        address,
+        CountLabel(payload, quantity),
+        LabelPrintConfig.fromJson(configJson)
+      )
+    }
+    AsyncFunction("diagnoseBluetooth") { address: String ->
+      BluetoothPrinter.diagnose(requireNotNull(appContext.reactContext), address)
+    }
     AsyncFunction("sendNetwork") { payload: String, quantity: String, host: String, port: Int, protocol: String?, widthMm: Int? ->
       BluetoothPrinter.sendNetwork(
         host,

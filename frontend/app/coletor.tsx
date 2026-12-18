@@ -8,7 +8,7 @@ import { ensureOpenSession, getSessionById, type Session } from '../src/db/sessi
 import { getPalletTotal, listPalletCounts, savePalletCount, suggestMaterials, type PalletCount } from '../src/db/palletDB';
 import { getFixedPosition, getFixedPositionMaterial } from '../src/db/fixedPositionsDB';
 import { exportPalletXLSX, importFixedPositionsFromXLSX, importItemsFromXLSX } from '../src/services/xlsxService';
-import { preferredPrinter, printPallet, setPreferredPrinter, type Printer } from '../src/services/labelPrinter';
+import { preferredPrinter, printPallet, printReceiptMessage, setPreferredPrinter, type Printer } from '../src/services/labelPrinter';
 import { CollectorPrinter } from '../src/components/CollectorPrinter';
 import { PalletScanner } from '../src/components/PalletScanner';
 import { parseField, type ScanField } from '../src/utils/palletRules';
@@ -130,8 +130,8 @@ export default function Coletor() {
     else { setUC(value); fixedPositionCode ? focusQuantity() : materialInput.current?.focus(); }
   }
   async function print(entry: PalletCount) {
-    await printPallet(entry, printer);
-    setMessage(printer ? `Etiqueta enviada para ${printer.name}.` : 'Etiqueta preparada para o serviço de impressão.');
+    const receipt = await printPallet(entry, printer);
+    setMessage(printReceiptMessage(receipt, printer));
   }
   const save = () => run(async () => {
     if (!session) throw new Error('Selecione uma sessão de contagem.');
