@@ -40,6 +40,12 @@ export function getFixedPosition(rawAddress: string): FixedPositionMapping | nul
   );
 }
 
+export function getFixedPositionCount(): number {
+  return db.getFirstSync<{ count: number }>(
+    'SELECT COUNT(*) AS count FROM fixed_position_materials'
+  )?.count ?? 0;
+}
+
 export function getFixedPositionMaterial(rawAddress: string): StockItem | null {
   const mapping = getFixedPosition(rawAddress);
   return mapping ? getItemByCode(mapping.codigo) : null;

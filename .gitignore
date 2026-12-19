@@ -64,6 +64,10 @@ chainlit.md
 # Data and databases
 agenthub/agents/youtube/db
 
+# Bases privadas do APK de inventário (injetadas somente na build local)
+frontend/modules/inventory-label/android/src/main/assets/embedded-inventory/*.xlsx
+frontend/private-inventory-data/
+
 # Archive files and large assets
 **/*.zip
 **/*.tar.gz
@@ -77,4 +81,4 @@ agenthub/agents/youtube/db
 .cache/
 
 # Mobile development
-android-sdk/ 
+android-sdk/

@@ -3,9 +3,12 @@ package expo.modules.inventorylabel
 import android.content.Context
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.util.Base64
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.io.FileNotFoundException
+import java.security.MessageDigest
 
 class InventoryLabelModule : Module() {
   override fun definition() = ModuleDefinition {
@@ -32,6 +35,27 @@ class InventoryLabelModule : Module() {
     }
     AsyncFunction("diagnoseBluetooth") { address: String ->
       BluetoothPrinter.diagnose(requireNotNull(appContext.reactContext), address)
+    }
+    Function("readBundledInventoryWorkbook") { key: String ->
+      val assetName = when (key) {
+        "catalog" -> "embedded-inventory/catalog.xlsx"
+        "fixedPositions" -> "embedded-inventory/fixed-positions.xlsx"
+        else -> error("Base embutida desconhecida.")
+      }
+      val bytes = try {
+        requireNotNull(appContext.reactContext).assets.open(assetName).use { it.readBytes() }
+      } catch (_: FileNotFoundException) {
+        null
+      }
+      bytes?.let {
+        mapOf(
+          "fileName" to assetName.substringAfterLast('/'),
+          "sha256" to MessageDigest.getInstance("SHA-256")
+            .digest(it)
+            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) },
+          "base64" to Base64.encodeToString(it, Base64.NO_WRAP)
+        )
+      }
     }
     AsyncFunction("sendNetwork") { payload: String, quantity: String, host: String, port: Int, protocol: String?, widthMm: Int? ->
       BluetoothPrinter.sendNetwork(

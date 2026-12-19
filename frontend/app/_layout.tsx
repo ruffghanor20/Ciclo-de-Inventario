@@ -4,6 +4,7 @@ import { initPalletCounts } from '../src/db/palletDB';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { openDatabase, initDatabase, seedDemoData } from '../src/db/database';
+import { seedEmbeddedInventoryData } from '../src/services/embeddedInventory';
 
 export default function RootLayout() {
   const [ready, setReady] = useState(false);
@@ -12,6 +13,10 @@ export default function RootLayout() {
     initDatabase(database);
     initPalletCounts(database);
     if (!Constants.expoConfig?.extra?.inventarioGeral) seedDemoData(database);
+    if (Constants.expoConfig?.extra?.inventarioGeral) {
+      const embedded = seedEmbeddedInventoryData();
+      if (embedded.errors.length) console.warn(embedded.errors.join(' '));
+    }
     setReady(true);
   }, []);
   if (!ready) return null;

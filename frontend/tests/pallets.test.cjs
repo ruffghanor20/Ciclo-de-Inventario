@@ -30,13 +30,23 @@ database.db = db;
 const { initPalletCounts, listPalletCounts, savePalletCount, suggestMaterials } = require('../src/db/palletDB');
 const { getFixedPosition, replaceFixedPositions } = require('../src/db/fixedPositionsDB');
 const { parseFixedPositionRows } = require('../src/services/fixedPositionWorkbook');
+const { importFixedPositionsFromBase64, importItemsFromBase64 } = require('../src/services/inventoryWorkbookImport');
 const { buildPalletWorkbook } = require('../src/services/palletWorkbook');
 const { createZq630Printer, mmToDots203, parseStoredPrinter, ZQ630_PROFILE } = require('../src/services/printerProfile');
 const { preferredPrinter, setPreferredPrinter } = require('../src/services/printerSettings');
 const { normalizeFixedPosition, parseField, parseCountQuantity } = require('../src/utils/palletRules');
 const { deleteSession } = require('../src/db/sessionsDB');
-sqlite.exec(`CREATE TABLE stock_items (codigo TEXT, descricao TEXT, ativo INTEGER);
-  INSERT INTO stock_items VALUES ('000123', 'Conexão Ø 25 mm "A&B"', 1), ('M_1', 'União', 1), ('M01', 'Bucha', 1);
+sqlite.exec(`CREATE TABLE stock_items (
+    id TEXT PRIMARY KEY, codigo TEXT UNIQUE NOT NULL, descricao TEXT NOT NULL,
+    categoria TEXT DEFAULT '', unidade TEXT DEFAULT 'UN', localizacao TEXT DEFAULT '',
+    saldo_sistema REAL DEFAULT 0, estoque_minimo REAL DEFAULT 0, custo_ajuste REAL DEFAULT 0,
+    data_contado TEXT, curva_abc TEXT DEFAULT 'C', proxima_contagem TEXT,
+    ativo INTEGER DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  INSERT INTO stock_items (id, codigo, descricao, ativo, created_at, updated_at) VALUES
+    ('item-1', '000123', 'Conexão Ø 25 mm "A&B"', 1, '2026-01-01', '2026-01-01'),
+    ('item-2', 'M_1', 'União', 1, '2026-01-01', '2026-01-01'),
+    ('item-3', 'M01', 'Bucha', 1, '2026-01-01', '2026-01-01');
   CREATE TABLE inventory_sessions (id TEXT PRIMARY KEY, status TEXT);
   INSERT INTO inventory_sessions VALUES ('aberta', 'aberta'), ('separada', 'aberta'), ('fixa', 'aberta'), ('fechada', 'fechada');
   CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT NOT NULL);
@@ -55,9 +65,9 @@ test('prefixo literal, seleção e leitura de endereço e UC sem limite de 10 ca
   assert.equal(parseField('uc', '00000001234567890123'), '00000001234567890123');
   assert.equal(parseField('uc', 'AB0000000123'), 'AB0000000123');
   assert.equal(parseField('endereco', 'r.13.11.d'), 'R.13.11.D');
-  assert.equal(parseField('endereco', 'NG01102.A'), 'NG01.102.A');
-  assert.equal(normalizeFixedPosition('NR01.14 .C'), 'NR01.14.C');
-  assert.equal(normalizeFixedPosition('NR02.111C'), 'NR02.111.C');
+  assert.equal(parseField('endereco', 'NG99102.A'), 'NG99.102.A');
+  assert.equal(normalizeFixedPosition('NR99.14 .C'), 'NR99.14.C');
+  assert.equal(normalizeFixedPosition('NR98.111C'), 'NR98.111.C');
   assert.throws(() => parseField('uc', ''));
   assert.throws(() => parseField('uc', '   '));
   assert.throws(() => parseField('endereco', ''));
@@ -87,43 +97,75 @@ test('migração automática do banco legado conserva dados e passa a aceitar UC
     INSERT INTO pallet_counts VALUES ('old-1', 'aberta', '000123', 'Item', 5, 'R.13.11.D', '0000000123', '2026-11-24T00:00:00Z');`);
   initPalletCounts(legacyDb);
   legacy.exec(`INSERT INTO pallet_counts VALUES ('new-1', 'aberta', '000123', 'Item', 7, 'R.13.11.D', 'UC-0000000123456789', '2026-11-24T00:01:00Z');`);
-  legacy.exec(`INSERT INTO pallet_counts VALUES ('fixed-1', 'aberta', 'M01', 'Bucha', 0, 'NG01.102.A', '', '2026-11-24T00:02:00Z');`);
+  legacy.exec(`INSERT INTO pallet_counts VALUES ('fixed-1', 'aberta', 'M01', 'Bucha', 0, 'NG99.102.A', '', '2026-11-24T00:02:00Z');`);
   assert.equal(legacy.prepare('SELECT COUNT(*) AS n FROM pallet_counts').get().n, 3);
 });
 
 test('planilha em blocos relaciona posição ao material e ignora vazios e EXCESSOS', () => {
   const parsed = parseFixedPositionRows([
     ['GAVETEIRO 1', '', '', 'ARMÁRIO 1'],
-    ['NG01.102.A', 9000001084, '', 'NA01.01.A', '9000500771'],
-    ['NR01.14 .C', '9000500571', '', 'NA01.02.A', ''],
-    ['NR02.111C', '9000001567', '', 'NA01.03.A', 'EXCESSOS'],
+    ['NG99.102.A', 9900000001, '', 'NA99.01.A', '9900000002'],
+    ['NR99.14 .C', '9900000003', '', 'NA99.02.A', ''],
+    ['NR98.111C', '9900000004', '', 'NA99.03.A', 'EXCESSOS'],
   ]);
   assert.deepEqual(parsed.mappings, [
-    { endereco: 'NG01.102.A', codigo: '9000001084' },
-    { endereco: 'NA01.01.A', codigo: '9000500771' },
-    { endereco: 'NR01.14.C', codigo: '9000500571' },
-    { endereco: 'NR02.111.C', codigo: '9000001567' },
+    { endereco: 'NG99.102.A', codigo: '9900000001' },
+    { endereco: 'NA99.01.A', codigo: '9900000002' },
+    { endereco: 'NR99.14.C', codigo: '9900000003' },
+    { endereco: 'NR98.111.C', codigo: '9900000004' },
   ]);
   assert.equal(parsed.empty, 1);
   assert.equal(parsed.ignored, 1);
   replaceFixedPositions([
-    { endereco: 'NG01.102.A', codigo: 'M01' },
-    { endereco: 'NA01.01.A', codigo: '000123' },
+    { endereco: 'NG99.102.A', codigo: 'M01' },
+    { endereco: 'NA99.01.A', codigo: '000123' },
   ]);
-  assert.equal(getFixedPosition('NG01102.A').codigo, 'M01');
+  assert.equal(getFixedPosition('NG99102.A').codigo, 'M01');
+});
+
+test('bases XLSX embutidas carregam catálogo antes da relação posição-material', () => {
+  const catalog = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(catalog, XLSX.utils.aoa_to_sheet([
+    ['Material', 'Descrição', 'Unidade'],
+    ['9900990001', 'ITEM FICTICIO PARA TESTE EMBUTIDO', 'PEC'],
+  ]), 'Materiais');
+  const catalogResult = importItemsFromBase64(
+    XLSX.write(catalog, { type: 'base64', bookType: 'xlsx' }),
+    'catalog.xlsx',
+    'catalogo',
+  );
+  assert.equal(catalogResult.created, 1);
+
+  const positions = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(positions, XLSX.utils.aoa_to_sheet([
+    ['GAVETEIRO 1', ''],
+    ['NG99.102.A', '9900990001'],
+  ]), 'Planilha1');
+  const positionResult = importFixedPositionsFromBase64(
+    XLSX.write(positions, { type: 'base64', bookType: 'xlsx' }),
+    'fixed-positions.xlsx',
+  );
+  assert.equal(positionResult.imported, 1);
+  assert.equal(positionResult.missingCatalog, 0);
+  assert.equal(getFixedPosition('NG99102.A').codigo, '9900990001');
+
+  replaceFixedPositions([
+    { endereco: 'NG99.102.A', codigo: 'M01' },
+    { endereco: 'NA99.01.A', codigo: '000123' },
+  ]);
 });
 
 test('posição fixa preenche material e permite contagem zero sem UC', () => {
-  const fixed = savePalletCount({ sessionId: 'fixa', codigo: 'M01', endereco: 'NG01102.A', uc: '', quantidade: '0' });
-  assert.equal(fixed.endereco, 'NG01.102.A');
+  const fixed = savePalletCount({ sessionId: 'fixa', codigo: 'M01', endereco: 'NG99102.A', uc: '', quantidade: '0' });
+  assert.equal(fixed.endereco, 'NG99.102.A');
   assert.equal(fixed.uc, '');
   assert.equal(fixed.quantidade, 0);
   assert.throws(
-    () => savePalletCount({ sessionId: 'fixa', codigo: 'M01', endereco: 'NG01.102.A', uc: '', quantidade: '1' }),
+    () => savePalletCount({ sessionId: 'fixa', codigo: 'M01', endereco: 'NG99.102.A', uc: '', quantidade: '1' }),
     /já foi contada/
   );
   assert.throws(
-    () => savePalletCount({ sessionId: 'fixa', codigo: '000123', endereco: 'NG01.102.A', uc: '', quantidade: '1' }),
+    () => savePalletCount({ sessionId: 'fixa', codigo: '000123', endereco: 'NG99.102.A', uc: '', quantidade: '1' }),
     /vinculada ao material M01/
   );
   assert.throws(
@@ -132,7 +174,7 @@ test('posição fixa preenche material e permite contagem zero sem UC', () => {
   );
   const sheet = buildPalletWorkbook(listPalletCounts('fixa')).Sheets['Inventário'];
   const cells = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
-  assert.deepEqual(cells[1], ['M01', 'Bucha', 0, 'NG01.102.A', '', '']);
+  assert.deepEqual(cells[1], ['M01', 'Bucha', 0, 'NG99.102.A', '', '']);
 });
 
 test('exportação preenche o lote inicial para materiais 30000000 e 40000000', () => {
@@ -140,7 +182,7 @@ test('exportação preenche o lote inicial para materiais 30000000 e 40000000', 
   const workbook = buildPalletWorkbook([
     { ...common, id: 'a', codigo: '3000000012' },
     { ...common, id: 'b', codigo: '4000000109' },
-    { ...common, id: 'c', codigo: '9000001084' },
+    { ...common, id: 'c', codigo: '9000000001' },
   ]);
   const cells = XLSX.utils.sheet_to_json(workbook.Sheets['Inventário'], { header: 1, defval: '' });
   assert.deepEqual(cells[0], ['Material', 'Descrição', 'Quantidade', 'Endereço', 'UC', 'Lote']);
