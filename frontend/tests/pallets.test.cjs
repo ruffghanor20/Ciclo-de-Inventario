@@ -60,6 +60,8 @@ test('prefixo literal, seleção e leitura de endereço e UC sem limite de 10 ca
   assert.deepEqual(suggestMaterials('0001').map(x => x.codigo), ['000123']);
   assert.deepEqual(suggestMaterials('M_').map(x => x.codigo), ['M_1']);
   assert.deepEqual(suggestMaterials('M%'), []);
+  assert.deepEqual(suggestMaterials('25 conexao').map(x => x.codigo), ['000123']);
+  assert.deepEqual(suggestMaterials('uniao').map(x => x.codigo), ['M_1']);
   assert.equal(parseField('uc', '0000000123\r\n'), '0000000123');
   assert.equal(parseField('uc', '123'), '123');
   assert.equal(parseField('uc', '00000001234567890123'), '00000001234567890123');
@@ -246,4 +248,19 @@ test('pallets distintos, mistos, duplicação, correção e exportação XLSX re
   deleteSession('separada');
   assert.equal(listPalletCounts('separada').length, 0);
   assert.equal(listPalletCounts('aberta').length, 3);
+});
+
+test('código manual exige confirmação e mantém zeros, histórico e duplicidade', () => {
+  sqlite.exec("INSERT INTO inventory_sessions VALUES ('manual','aberta')");
+  const input = { ...base, sessionId: 'manual', codigo: '0099998811' };
+  assert.throws(() => savePalletCount(input), /cadastrado/);
+  input.confirmManual = true;
+  assert.throws(() => savePalletCount({ ...input, codigo: 'filme 11' }), /cadastrado/);
+  const entry = savePalletCount(input);
+  assert.equal(entry.codigo, input.codigo);
+  assert.equal(entry.descricao, 'SEM CADASTRO');
+  assert.throws(() => savePalletCount(input), /já contado/);
+  savePalletCount({ ...input, editingId: entry.id, quantidade: '8' });
+  assert.equal(listPalletCounts('manual')[0].quantidade, 8);
+  assert.deepEqual(suggestMaterials(input.codigo), []);
 });

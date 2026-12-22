@@ -49,14 +49,38 @@ export function initPalletCounts(database: DatabaseAdapter): void {
   initFixedPositions(database);
 }
 
-export function suggestMaterials(prefix: string): StockItem[] {
+function fold(text: string) {
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+}
+
+export function materialIndex() {
+  return db.getAllSync<{ codigo: string; descricao: string }>(
+    'SELECT codigo, descricao FROM stock_items WHERE ativo = 1 ORDER BY codigo'
+  ).map(row => ({ codigo: row.codigo, text: fold(row.descricao) }));
+}
+
+export function suggestMaterials(prefix: string, index?: ReturnType<typeof materialIndex>): StockItem[] {
   const value = prefix.trim();
   if (!value) return [];
   const pattern = value.replace(/[\\%_]/g, '\\$&') + '%';
-  return db.getAllSync<StockItem>(
+  const matches = db.getAllSync<StockItem>(
     "SELECT * FROM stock_items WHERE ativo = 1 AND codigo LIKE ? ESCAPE '\\' ORDER BY codigo LIMIT 8",
     [pattern]
   );
+  if (matches.length === 8) return matches;
+  const terms = fold(value).split(/\s+/);
+  const seen = new Set(matches.map(row => row.codigo));
+  for (const row of index ?? materialIndex()) {
+    if (seen.has(row.codigo) || !terms.every(term => row.text.includes(term))) continue;
+    const found = getItemByCode(row.codigo);
+    if (found) matches.push(found);
+    if (matches.length === 8) break;
+  }
+  return matches;
+}
+
+export function validManualCode(code: string) {
+  return /^(?=.*\d)[A-Za-z0-9][A-Za-z0-9._/-]{0,39}$/.test(code.trim());
 }
 
 export function listPalletCounts(sessionId: string): PalletCount[] {
@@ -71,6 +95,7 @@ export function getPalletTotal(sessionId: string): number {
 }
 
 export function savePalletCount(input: {
+  confirmManual?: boolean;
   sessionId: string; codigo: string; quantidade: string; endereco: string; uc: string; editingId?: string;
 }): PalletCount {
   const endereco = parseField('endereco', input.endereco);
@@ -80,7 +105,8 @@ export function savePalletCount(input: {
   db.withTransactionSync(() => {
     const session = getSessionById(input.sessionId);
     if (session?.status !== 'aberta') throw new Error('Esta sessão está encerrada. Abra a sessão de inventário desejada.');
-    const item = getItemByCode(input.codigo);
+    const item = getItemByCode(input.codigo) ?? (input.confirmManual && validManualCode(input.codigo)
+      ? { codigo: input.codigo.trim().toUpperCase(), descricao: 'SEM CADASTRO' } : null);
     if (!item) throw new Error('Selecione um material cadastrado.');
     const fixedPosition = getFixedPosition(endereco);
     if (fixedPosition && fixedPosition.codigo !== item.codigo) {

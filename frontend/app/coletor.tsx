@@ -1,11 +1,11 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Archive, Check, ClipboardList, FileSpreadsheet, History, MapPin, Pencil, Printer as PrinterIcon, ScanLine, Settings2, Upload } from 'lucide-react-native';
 import { getItemByCode, type StockItem } from '../src/db/itemsDB';
 import { ensureOpenSession, getSessionById, type Session } from '../src/db/sessionsDB';
-import { getPalletTotal, listPalletCounts, savePalletCount, suggestMaterials, type PalletCount } from '../src/db/palletDB';
+import { getPalletTotal, listPalletCounts, savePalletCount, suggestMaterials, materialIndex, validManualCode, type PalletCount } from '../src/db/palletDB';
 import { getFixedPosition, getFixedPositionMaterial } from '../src/db/fixedPositionsDB';
 import { exportPalletXLSX, importFixedPositionsFromXLSX, importItemsFromXLSX } from '../src/services/xlsxService';
 import { preferredPrinter, printPallet, printReceiptMessage, setPreferredPrinter, type Printer } from '../src/services/labelPrinter';
@@ -69,11 +69,12 @@ export default function Coletor() {
     if (current.status !== 'aberta') setView('history');
   }, [clearForm, sessionId, view]));
 
+  const index = useMemo(() => revision ? materialIndex() : [], [revision]);
   const suggestions = useMemo(() => {
     // A nova importação pode atualizar o catálogo mantendo o prefixo digitado.
     if (!revision || item || !query.trim()) return [];
-    return suggestMaterials(query);
-  }, [query, item, revision]);
+    return suggestMaterials(query, index);
+  }, [query, item, revision, index]);
 
   const visible = useMemo(() => {
     const key = filter.trim().toUpperCase();
@@ -114,7 +115,7 @@ export default function Coletor() {
       const found = getFixedPositionMaterial(normalized);
       setItem(found);
       if (!found) {
-        setError(`A posição ${normalized} está vinculada ao material ${mapping.codigo}, que não está no catálogo importado.`);
+        setMessage('Posição fixa sem cadastro do material. Confira o código ao finalizar.');
         return;
       }
       setMessage(`Posição fixa: material ${mapping.codigo}. UC opcional.`);
@@ -136,8 +137,17 @@ export default function Coletor() {
   const save = () => run(async () => {
     if (!session) throw new Error('Selecione uma sessão de contagem.');
     const selected = item ?? getItemByCode(query.trim());
-    if (!selected) throw new Error('Digite o código e selecione o material cadastrado.');
-    const entry = savePalletCount({ sessionId: session.id, codigo: selected.codigo, endereco: address, uc, quantidade: quantity, editingId: editing });
+    const codigo = selected?.codigo ?? query.trim().toUpperCase();
+    if (!selected) {
+      if (!validManualCode(codigo)) throw new Error('Selecione um resultado ou digite o código completo do material.');
+      const confirmed = await new Promise<boolean>(resolve =>
+        Alert.alert('Material fora do catálogo', `Confirma o código ${codigo}? A contagem ficará como SEM CADASTRO, sem alterar o catálogo.`, [
+          { text: 'Revisar', style: 'cancel', onPress: () => resolve(false) },
+          { text: 'Confirmar código', onPress: () => resolve(true) },
+        ], { cancelable: false }));
+      if (!confirmed) return;
+    }
+    const entry = savePalletCount({ sessionId: session.id, codigo, confirmManual: !selected, endereco: address, uc, quantidade: quantity, editingId: editing });
     Keyboard.dismiss(); clearForm(); setLast(entry); setTotal(getPalletTotal(session.id));
     setMessage(entry.uc ? `Contagem salva para a UC ${entry.uc}.` : `Contagem salva para a posição fixa ${entry.endereco}.`);
     if (autoPrint) {
@@ -221,17 +231,20 @@ export default function Coletor() {
         </View>
         <View style={s.card}>
           <View style={s.section}><Archive size={18} color={accent} /><Text style={s.label}>Material e quantidade</Text></View>
-          <View style={s.field}><Text style={s.caption}>Código do material</Text>
-            <TextInput ref={materialInput} testID="collector-material" style={s.input} value={query} placeholder="Digite o início do código" placeholderTextColor={muted}
+          <View style={s.field}><Text style={s.caption}>Código ou descrição do material</Text>
+            <TextInput ref={materialInput} testID="collector-material" style={s.input} value={query} placeholder="Ex.: filme 11 ou código" placeholderTextColor={muted}
               editable={!fixedPositionCode}
-              autoCapitalize="characters" autoCorrect={false} returnKeyType="next" submitBehavior="submit" accessibilityLabel="Código do material"
-              onChangeText={value => { setQuery(value); setItem(null); }} onSubmitEditing={() => {
+              autoCapitalize="characters" autoCorrect={false} returnKeyType="next" submitBehavior="submit" accessibilityLabel="Código ou descrição do material"
+              onChangeText={value => { setQuery(value); setItem(null); setError(''); }} onSubmitEditing={() => {
                 const match = getItemByCode(query);
-                if (match) selectItem(match); else setError('Selecione o material na lista de sugestões.');
+                if (match) selectItem(match);
+                else if (validManualCode(query)) focusQuantity();
+                else setError('Selecione o material na lista de sugestões.');
               }} />
             {item ? <Text testID="selected-description" style={s.selected}>{item.descricao}</Text> : suggestions.map(found => <Pressable testID={'suggest-' + found.codigo}
               key={found.id} onPress={() => selectItem(found)} style={s.suggestion}><Text style={s.code}>{found.codigo}</Text><Text style={s.secondary}>{found.descricao}</Text></Pressable>)}
-            {!item && query.trim() !== '' && !suggestions.length && <Text style={s.secondary}>Nenhum material encontrado. Confira o código ou importe o catálogo.</Text>}
+            {!item && query.trim() !== '' && !suggestions.length && <Text style={s.secondary}>Sem resultados. Para contar sem cadastro, informe o código completo e confirme ao finalizar.</Text>}
+            {suggestions.length === 8 && <Text style={s.secondary}>Mostrando 8 opções. Digite mais termos para refinar.</Text>}
           </View>
           <View style={s.field}><Text style={s.caption}>Quantidade contada{item?.unidade ? ` (${item.unidade})` : ''}</Text>
             <TextInput ref={qtyInput} testID="collector-quantity" style={[s.input, s.quantity]} value={quantity} onChangeText={setQuantity} onFocus={revealQuantity} placeholder="0" placeholderTextColor={muted} keyboardType="decimal-pad" accessibilityLabel="Quantidade contada" returnKeyType="done" />
